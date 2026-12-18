@@ -327,12 +327,16 @@
                             <input type="number" id="recv-fg" step="0.001" min="0" placeholder="e.g., 9.80" oninput="updateRecvPreview()" class="inp">
                         </div>
                         <div>
+                            <label class="block text-xs font-medium text-slate-400 mb-1">Wastage (gm)</label>
+                            <input type="number" id="recv-wastage-in" step="0.001" min="0" placeholder="manual (blank = auto)" oninput="updateRecvPreview()" class="inp">
+                        </div>
+                        <div>
                             <label class="block text-xs font-medium text-slate-400 mb-1">Pieces (optional)</label>
                             <input type="number" id="recv-pieces" step="1" min="0" placeholder="e.g., 5" class="inp">
                         </div>
                         <div class="flex items-center gap-2">
                             <input type="checkbox" id="recv-close" checked onchange="updateRecvPreview()" class="w-4 h-4 accent-emerald-500">
-                            <label for="recv-close" class="text-xs text-slate-300">Job complete<br><span class="text-slate-500">(rest of metal = wastage)</span></label>
+                            <label for="recv-close" class="text-xs text-slate-300">Job complete<br><span class="text-slate-500">(blank wastage = rest of metal)</span></label>
                         </div>
                         <div class="flex items-end">
                             <button onclick="receiveFinished()" class="w-full bg-emerald-600 hover:bg-emerald-500 text-white font-medium text-sm py-2 px-4 rounded-lg transition">✓ Receive</button>
@@ -353,7 +357,7 @@
                         <p class="text-sm font-semibold text-purple-300">Finished Goods Issue to Company</p>
                         <span class="text-xs text-slate-400">Finished goods in hand: <span id="fg-avail-total" class="font-semibold text-emerald-400">0.00 gm</span></span>
                     </div>
-                    <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-5 gap-3">
+                    <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-6 gap-3">
                         <div>
                             <label class="block text-xs font-medium text-slate-400 mb-1">Slip No</label>
                             <input type="text" id="fgi-slip" placeholder="e.g., FG-001" class="inp">
@@ -366,6 +370,10 @@
                             <label class="block text-xs font-medium text-slate-400 mb-1">Company Name</label>
                             <input type="text" id="fgi-company" list="company-list" placeholder="Type or pick a company" class="inp">
                             <datalist id="company-list"></datalist>
+                        </div>
+                        <div>
+                            <label class="block text-xs font-medium text-slate-400 mb-1">Wastage (gm)</label>
+                            <input type="number" id="fgi-wastage" step="0.001" min="0" placeholder="manual, optional" class="inp">
                         </div>
                         <div class="flex items-end">
                             <button onclick="issueFinishedToCompany()" class="w-full bg-purple-600 hover:bg-purple-500 text-white font-medium text-sm py-2 px-4 rounded-lg transition">✓ Issue to Company</button>
@@ -404,6 +412,7 @@
                                         <th class="px-3 py-2 text-left text-slate-400">Items</th>
                                         <th class="px-3 py-2 text-center text-slate-400">Purity</th>
                                         <th class="px-3 py-2 text-right text-purple-300">Weight (gm)</th>
+                                        <th class="px-3 py-2 text-right text-orange-400">Wastage (gm)</th>
                                         <th class="px-3 py-2 text-center text-slate-400">Action</th>
                                     </tr>
                                 </thead>
@@ -771,7 +780,7 @@
                 conversions: [],   // 24K -> 22K: {id,date,weight,seq}
                 slips: [],         // issue slips: {id,no,date,karigarId,carat,lines:[{id,catId,issued}],seq}
                 returns: [],
-                companyIssues: [],  // FG issued to company: {id,no,date,company,lines:[{id,returnId,catId,carat,pieces,weight}],seq}
+                companyIssues: [],  // FG issued to company: {id,no,date,company,wastage,lines:[{id,returnId,catId,carat,pieces,weight}],seq}
                 invoices: [],     // accounts: {id,date,voucher,narration,amount,seq}
                 payments: [],    // accounts: {id,date,voucher,narration,amount,seq}
             };
@@ -873,10 +882,10 @@
                     i22: 0, r22: carat === '22' ? amt : 0
                 });
             });
-            db.companyIssues.forEach(c => c.lines.forEach(l => {
+            db.companyIssues.forEach(c => c.lines.forEach((l, li) => {
                 ev.push({
                     date: c.date, seq: c.seq, voucher: '',
-                    desc: `Finished Goods Issued To ${c.company} (${c.no}: ${catName(l.catId)}${l.pieces ? ' ' + l.pieces + ' pcs' : ''} ${f2(l.weight)} gm, ${l.carat}K)`,
+                    desc: `Finished Goods Issued To ${c.company} (${c.no}: ${catName(l.catId)}${l.pieces ? ' ' + l.pieces + ' pcs' : ''} ${f2(l.weight)} gm, ${l.carat}K${c.wastage && li === 0 ? '; slip wastage ' + f2(c.wastage) + ' gm' : ''})`,
                     i24: l.carat === '24' ? l.weight : 0, r24: 0,
                     i22: l.carat === '22' ? l.weight : 0, r22: 0
                 });
@@ -1200,7 +1209,10 @@
 
         // Complete job: wastage = metal still with karigar after FG (the actual loss).
         // Partial delivery: wastage = FG x category standard wastage %.
+        // If the user types a wastage (gm) it is used as entered; blank = automatic.
         function calcReceiptWastage(f, fg, close) {
+            const manual = val('recv-wastage-in');
+            if (manual !== '' && !isNaN(parseFloat(manual))) return round3(Math.max(0, parseFloat(manual)));
             if (close) return round3(Math.max(0, f.pending - fg));
             const pct = (catById(f.line.catId) || {}).wastage || 0;
             return round3(fg * pct / 100);
@@ -1238,9 +1250,13 @@
                 alert(`Only ${f2(f.pending)} gm is pending on this job. Finished goods + wastage = ${f2(fg + w)} gm.`);
                 return;
             }
+            const manualW = val('recv-wastage-in') !== '';
+            if (close && manualW && f.pending - fg - w > 0.0005 &&
+                !confirm(`${f2(f.pending - fg - w)} gm will still be pending on this job after this receipt (the entered wastage is less than the remaining metal). Continue?`)) return;
             db.returns.push({ id: uid(), date, slipId: f.slip.id, lineId, catId: f.line.catId, fg: round3(fg), wastage: w, pieces, closed: close, seq: nextSeq() });
             document.getElementById('recv-fg').value = '';
             document.getElementById('recv-pieces').value = '';
+            document.getElementById('recv-wastage-in').value = '';
             updateRecvPreview();
             saveDb(); renderAll();
             alert(`✓ Received ${f2(fg)} gm ${catName(f.line.catId)} from ${karigarName(f.slip.karigarId)} · wastage ${f2(w)} gm`);
@@ -1574,8 +1590,10 @@
                 lines.push({ id: uid(), returnId: x.r.id, catId: x.r.catId, carat: x.s ? x.s.carat : '22', pieces: p, weight: w });
             }
             if (!lines.length) { alert('Tick at least one finished goods item'); return; }
-            db.companyIssues.push({ id: uid(), no, date, company, lines, seq: nextSeq() });
+            const wastage = round3(Math.max(0, num(val('fgi-wastage'))));
+            db.companyIssues.push({ id: uid(), no, date, company, wastage, lines, seq: nextSeq() });
             document.getElementById('fgi-slip').value = '';
+            document.getElementById('fgi-wastage').value = '';
             saveDb(); renderAll();
             alert(`✓ Issued ${lines.length} item(s) to ${company} (Slip ${no})`);
         }
@@ -1584,7 +1602,7 @@
             const tb = document.getElementById('fgi-log-body');
             const list = [...db.companyIssues].sort((a, b) => byDateSeq(b, a));
             if (!list.length) {
-                tb.innerHTML = '<tr><td colspan="7" class="px-3 py-4 text-center text-slate-500">No finished goods issued to company yet</td></tr>';
+                tb.innerHTML = '<tr><td colspan="8" class="px-3 py-4 text-center text-slate-500">No finished goods issued to company yet</td></tr>';
                 return;
             }
             tb.innerHTML = list.map(c => {
@@ -1599,6 +1617,7 @@
                     <td class="px-3 py-2 text-xs">${lineText}</td>
                     <td class="px-3 py-2 text-center">${carats}</td>
                     <td class="px-3 py-2 text-right font-semibold text-purple-300">${f2(wt)}</td>
+                    <td class="px-3 py-2 text-right text-orange-400">${c.wastage ? f2(c.wastage) : '-'}</td>
                     <td class="px-3 py-2 text-center"><button onclick="deleteCompanyIssue('${c.id}')" class="btn-del">Delete</button></td>
                 </tr>`;
             }).join('');
